@@ -426,6 +426,10 @@ static int tx_elements_input_issuance_proof_init(
     return WALLY_OK;
 }
 
+#ifdef BUILD_ELEMENTS
+#define ct_len_is_valid(b, b_l, f) (!(b_l) || f(b) == (b_l))
+#endif /* BUILD_ELEMENTS */
+
 static int tx_elements_input_issuance_init(
     struct wally_tx_input *input,
     const unsigned char *nonce,
@@ -457,6 +461,12 @@ static int tx_elements_input_issuance_init(
         return WALLY_EINVAL;
 
 #ifdef BUILD_ELEMENTS
+    if (!ct_len_is_valid(issuance_amount, issuance_amount_len,
+                         confidential_value_length_from_bytes) ||
+        !ct_len_is_valid(inflation_keys, inflation_keys_len,
+                         confidential_value_length_from_bytes))
+        return WALLY_EINVAL;
+
     if (!clone_bytes(&new_issuance_amount, issuance_amount, issuance_amount_len) ||
         !clone_bytes(&new_inflation_keys, inflation_keys, inflation_keys_len))
         ret = WALLY_ENOMEM;
@@ -882,6 +892,11 @@ static int tx_elements_output_commitment_init(
         return WALLY_EINVAL;
 
 #ifdef BUILD_ELEMENTS
+    if (!ct_len_is_valid(asset, asset_len, confidential_asset_length_from_bytes) ||
+        !ct_len_is_valid(value, value_len, confidential_value_length_from_bytes) ||
+        !ct_len_is_valid(nonce, nonce_len, confidential_nonce_length_from_bytes))
+        return WALLY_EINVAL;
+
     if (!clone_bytes(&new_asset, asset, asset_len) ||
         !clone_bytes(&new_value, value, value_len) ||
         !clone_bytes(&new_nonce, nonce, nonce_len))
@@ -1659,12 +1674,15 @@ static size_t txout_get_serialized_len(const struct wally_tx_output *output,
         return 0;
 #else
         size_t sub_n;
-        if (!(n = confidential_asset_length_from_bytes(output->asset)))
+        if (!(n = confidential_asset_length_from_bytes(output->asset)) ||
+            (output->asset_len && n != output->asset_len))
             return 0;
-        if (!(sub_n = confidential_value_length_from_bytes(output->value)))
+        if (!(sub_n = confidential_value_length_from_bytes(output->value)) ||
+            (output->value_len && sub_n != output->value_len))
             return 0;
         n += sub_n;
-        if (!(sub_n = confidential_nonce_length_from_bytes(output->nonce)))
+        if (!(sub_n = confidential_nonce_length_from_bytes(output->nonce)) ||
+            (output->nonce_len && sub_n != output->nonce_len))
             return 0;
         n += sub_n;
         if (witness_size_out) {
@@ -1686,9 +1704,11 @@ static int get_txin_issuance_size(const struct wally_tx_input *input,
     if (input->features & WALLY_TX_IS_ISSUANCE) {
         size_t c_n;
 
-        if (!(*issuance_size = confidential_value_length_from_bytes(input->issuance_amount)))
+        if (!(*issuance_size = confidential_value_length_from_bytes(input->issuance_amount)) ||
+            (input->issuance_amount_len && *issuance_size != input->issuance_amount_len))
             return WALLY_EINVAL;
-        if (!(c_n = confidential_value_length_from_bytes(input->inflation_keys)))
+        if (!(c_n = confidential_value_length_from_bytes(input->inflation_keys)) ||
+            (input->inflation_keys_len && c_n != input->inflation_keys_len))
             return WALLY_EINVAL;
         *issuance_size += c_n + sizeof(input->blinding_nonce) + sizeof(input->entropy);
         if (issuance_rp_size) {
@@ -2166,6 +2186,8 @@ static int tx_to_bytes(const struct wally_tx *tx,
 #else
     (void)p; /* Prevent scan-build warning in non-elements builds */
 #endif
+    if ((size_t)(p - bytes_out) != n)
+        return WALLY_ERROR; /* Should not happen! */
     *written = n;
     return WALLY_OK;
 }
@@ -3131,30 +3153,26 @@ static int tx_setb_impl(const unsigned char *bytes, size_t bytes_len,
             return WALLY_EINVAL; \
         return tx_setb_impl(bytes, siz, &output->name, &output->name ## _len); \
     }
+#define SET_TX_B_CT_ELEMENTS(typ, name, siz, len_fn) \
+    int wally_ ## typ ## _set_ ## name(struct wally_ ## typ *output, \
+                                       const unsigned char *bytes, size_t siz) { \
+        if (!is_valid_elements_ ## typ(output) || BYTES_INVALID(bytes, siz) || \
+            (siz && len_fn(bytes) != siz)) \
+            return WALLY_EINVAL; \
+        return tx_setb_impl(bytes, siz, &output->name, &output->name ## _len); \
+    }
 #else
 #define SET_TX_B_ELEMENTS(typ, name, siz) \
     int wally_ ## typ ## _set_ ## name(struct wally_ ## typ *output, \
                                        const unsigned char *bytes, size_t siz) { \
         return WALLY_ERROR; \
     }
-#endif /* BUILD_ELEMENTS */
-
-#define SET_TX_B_FIXED(typ, name, siz, n) \
-    int wally_ ## typ ## _set_ ## name(struct wally_ ## typ *output, \
-                                       const unsigned char *bytes, size_t siz) { \
-        if (!is_valid_elements_ ## typ(output) || (siz && siz != n) || BYTES_INVALID(bytes, siz)) \
-            return WALLY_EINVAL; \
-        return tx_setb_impl(bytes, siz, &output->name, &output->name ## _len); \
-    }
-#ifdef BUILD_ELEMENTS
-#define SET_TX_B_FIXED_ELEMENTS(typ, name, siz, n) SET_TX_B_FIXED(typ, name, siz, n)
-#else
-#define SET_TX_B_FIXED_ELEMENTS(typ, name, siz, n) \
+#define SET_TX_B_CT_ELEMENTS(typ, name, siz, len_fn) \
     int wally_ ## typ ## _set_ ## name(struct wally_ ## typ *output, \
                                        const unsigned char *bytes, size_t siz) { \
         return WALLY_ERROR; \
     }
-#endif /* BUILD_ELEMENTS*/
+#endif /* BUILD_ELEMENTS */
 
 int wally_tx_input_set_index(struct wally_tx_input *input, uint32_t index)
 {
@@ -3219,25 +3237,14 @@ int wally_tx_output_set_satoshi(struct wally_tx_output *output, uint64_t satoshi
 #ifndef WALLY_ABI_NO_ELEMENTS
 SET_TX_ARRAY_ELEMENTS(tx_input, blinding_nonce, SHA256_LEN)
 SET_TX_ARRAY_ELEMENTS(tx_input, entropy, SHA256_LEN)
-SET_TX_B_ELEMENTS(tx_input, inflation_keys, siz)
+SET_TX_B_CT_ELEMENTS(tx_input, inflation_keys, siz, confidential_value_length_from_bytes)
 SET_TX_B_ELEMENTS(tx_input, inflation_keys_rangeproof, siz)
-SET_TX_B_ELEMENTS(tx_input, issuance_amount, siz)
+SET_TX_B_CT_ELEMENTS(tx_input, issuance_amount, siz, confidential_value_length_from_bytes)
 SET_TX_B_ELEMENTS(tx_input, issuance_amount_rangeproof, siz)
 
-SET_TX_B_FIXED_ELEMENTS(tx_output, asset, siz, WALLY_TX_ASSET_CT_ASSET_LEN)
-int wally_tx_output_set_value(struct wally_tx_output *output, const unsigned char *value, size_t value_len)
-{
-#ifdef BUILD_ELEMENTS
-    if (!is_valid_elements_tx_output(output) ||
-        ((value != NULL) != (value_len == WALLY_TX_ASSET_CT_VALUE_LEN ||
-                             value_len == WALLY_TX_ASSET_CT_VALUE_UNBLIND_LEN)))
-        return WALLY_EINVAL;
-    return tx_setb_impl(value, value_len, &output->value, &output->value_len);
-#else
-    return WALLY_ERROR;
-#endif
-}
-SET_TX_B_FIXED_ELEMENTS(tx_output, nonce, siz, WALLY_TX_ASSET_CT_NONCE_LEN)
+SET_TX_B_CT_ELEMENTS(tx_output, asset, siz, confidential_asset_length_from_bytes)
+SET_TX_B_CT_ELEMENTS(tx_output, value, siz, confidential_value_length_from_bytes)
+SET_TX_B_CT_ELEMENTS(tx_output, nonce, siz, confidential_nonce_length_from_bytes)
 SET_TX_B_ELEMENTS(tx_output, surjectionproof, siz)
 SET_TX_B_ELEMENTS(tx_output, rangeproof, siz)
 #endif /* WALLY_ABI_NO_ELEMENTS */
