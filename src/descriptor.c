@@ -614,9 +614,10 @@ static int canonicalize_impl(const char *descriptor,
                 const struct wally_map_item *item;
                 item = wally_map_get(vars_in, (unsigned char*)start, lookup_len);
                 lookup_len = item ? item->value_len : lookup_len;
-                if (item && memchr(item->value, '#', item->value_len))
+                if (item && item->value && memchr(item->value, '#', item->value_len))
                     goto fail; /* Invalid substitution text */
-                wally_memcpy(out, item ? (char *)item->value : start, lookup_len);
+                if (lookup_len) /* Substitution text may be empty (NULL) */
+                    wally_memcpy(out, item ? (char *)item->value : start, lookup_len);
                 if (item && flags & WALLY_MINISCRIPT_POLICY_TEMPLATE) {
                     if (p[0] == '/' && p[1] == '*' && p[2] == '*') {
                         out += lookup_len;

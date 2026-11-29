@@ -160,6 +160,15 @@ class DescriptorTests(unittest.TestCase):
         subst = wally_map_from_dict({'X': '[#'})
         ret = wally_descriptor_parse('wsh(v:X)', subst, M, 0, d)
         self.assertEqual(ret, WALLY_EINVAL)
+        self.assertEqual(WALLY_OK, wally_map_free(subst))
+
+        # Empty (NULL) substitution text must not be passed to memchr/memcpy
+        subst = pointer(wally_map())
+        self.assertEqual(WALLY_OK, wally_map_init_alloc(1, None, subst))
+        self.assertEqual(WALLY_OK, wally_map_add(subst, utf8('X'), 1, None, 0))
+        ret = wally_descriptor_parse('wsh(v:X)', subst, M, 0, d)
+        self.assertEqual(ret, WALLY_EINVAL)
+        self.assertEqual(WALLY_OK, wally_map_free(subst))
 
     def test_network(self):
         addrs_len = 64
