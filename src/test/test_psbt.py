@@ -332,6 +332,13 @@ class PSBTTests(unittest.TestCase):
             # Output amount is checked on set for PSBT but not PSET
             ret = wally_psbt_set_output_amount(psbt, 0, MAX_SATOSHI + 1)
             self.assertEqual(ret, WALLY_EINVAL if is_psbt else WALLY_OK)
+            # Adding a tx output with an invalid amount is checked for PSBT v2
+            tx_out = pointer(wally_tx_output())
+            self.assertEqual(WALLY_OK, wally_tx_output_init_alloc(1, b'\x51', 1, tx_out))
+            tx_out.contents.satoshi = MAX_SATOSHI + 1
+            ret = wally_psbt_add_tx_output_at(psbt, 2, 0, tx_out)
+            self.assertEqual(ret, WALLY_EINVAL if is_psbt else WALLY_OK)
+            wally_tx_output_free(tx_out)
 
         psbt = make_psbt(0)
         for amounts in [

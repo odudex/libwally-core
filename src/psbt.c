@@ -1969,6 +1969,9 @@ static int psbt_output_from_tx_output(struct wally_psbt *psbt,
     if (psbt->version == PSBT_0)
         return WALLY_OK; /* Nothing to do */
 
+    if (!is_pset && txout->satoshi > WALLY_SATOSHI_MAX)
+        return WALLY_EINVAL; /* Invalid BTC amount */
+
     ret = replace_bytes(txout->script, txout->script_len,
                         &dst->script, &dst->script_len);
     if (ret == WALLY_OK) {
