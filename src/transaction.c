@@ -427,7 +427,8 @@ static int tx_elements_input_issuance_proof_init(
 }
 
 #ifdef BUILD_ELEMENTS
-#define ct_len_is_valid(b, b_l, f) (!(b_l) || f(b) == (b_l))
+#define ct_len_is_valid(b, b_l, f) \
+    (BYTES_VALID(b, b_l) && (!(b_l) || f(b) == (b_l)))
 #endif /* BUILD_ELEMENTS */
 
 static int tx_elements_input_issuance_init(
@@ -1232,6 +1233,14 @@ int wally_tx_add_input_at(struct wally_tx *tx, uint32_t index,
     if (!is_valid_tx(tx) || index > tx->num_inputs || !is_valid_tx_input(input))
         return WALLY_EINVAL;
 
+#ifdef BUILD_ELEMENTS
+    if (!ct_len_is_valid(input->issuance_amount, input->issuance_amount_len,
+                         confidential_value_length_from_bytes) ||
+        !ct_len_is_valid(input->inflation_keys, input->inflation_keys_len,
+                         confidential_value_length_from_bytes))
+        return WALLY_EINVAL;
+#endif /* BUILD_ELEMENTS */
+
     /* Clone first: input may point into tx->inputs, which is moved below */
     if ((ret = wally_tx_input_clone(input, &tmp)) != WALLY_OK)
         return ret;
@@ -1464,6 +1473,17 @@ int wally_tx_add_output_at(struct wally_tx *tx, uint32_t index,
     } else if (!is_valid_elements_tx_output(output))
         return WALLY_EINVAL;
 
+#ifdef BUILD_ELEMENTS
+    if (is_elements &&
+        (!ct_len_is_valid(output->asset, output->asset_len,
+                          confidential_asset_length_from_bytes) ||
+         !ct_len_is_valid(output->value, output->value_len,
+                          confidential_value_length_from_bytes) ||
+         !ct_len_is_valid(output->nonce, output->nonce_len,
+                          confidential_nonce_length_from_bytes)))
+        return WALLY_EINVAL;
+#endif /* BUILD_ELEMENTS */
+
     /* Clone first: output may point into tx->outputs, which is moved below */
     if ((ret = wally_tx_output_clone(output, &tmp)) != WALLY_OK)
         return ret;
@@ -1673,18 +1693,17 @@ static size_t txout_get_serialized_len(const struct wally_tx_output *output,
 #ifndef BUILD_ELEMENTS
         return 0;
 #else
-        size_t sub_n;
-        if (!(n = confidential_asset_length_from_bytes(output->asset)) ||
-            (output->asset_len && n != output->asset_len))
+        if (!ct_len_is_valid(output->asset, output->asset_len,
+                             confidential_asset_length_from_bytes) ||
+            !ct_len_is_valid(output->value, output->value_len,
+                             confidential_value_length_from_bytes) ||
+            !ct_len_is_valid(output->nonce, output->nonce_len,
+                             confidential_nonce_length_from_bytes))
             return 0;
-        if (!(sub_n = confidential_value_length_from_bytes(output->value)) ||
-            (output->value_len && sub_n != output->value_len))
-            return 0;
-        n += sub_n;
-        if (!(sub_n = confidential_nonce_length_from_bytes(output->nonce)) ||
-            (output->nonce_len && sub_n != output->nonce_len))
-            return 0;
-        n += sub_n;
+        /* A NULL commitment is serialized as a single zero byte */
+        n = (output->asset_len ? output->asset_len : 1) +
+            (output->value_len ? output->value_len : 1) +
+            (output->nonce_len ? output->nonce_len : 1);
         if (witness_size_out) {
             *witness_size_out = varbuff_get_length(output->rangeproof_len) +
                                 varbuff_get_length(output->surjectionproof_len);
@@ -1702,15 +1721,15 @@ static int get_txin_issuance_size(const struct wally_tx_input *input,
         *issuance_rp_size = 0;
 #ifdef BUILD_ELEMENTS
     if (input->features & WALLY_TX_IS_ISSUANCE) {
-        size_t c_n;
-
-        if (!(*issuance_size = confidential_value_length_from_bytes(input->issuance_amount)) ||
-            (input->issuance_amount_len && *issuance_size != input->issuance_amount_len))
+        if (!ct_len_is_valid(input->issuance_amount, input->issuance_amount_len,
+                             confidential_value_length_from_bytes) ||
+            !ct_len_is_valid(input->inflation_keys, input->inflation_keys_len,
+                             confidential_value_length_from_bytes))
             return WALLY_EINVAL;
-        if (!(c_n = confidential_value_length_from_bytes(input->inflation_keys)) ||
-            (input->inflation_keys_len && c_n != input->inflation_keys_len))
-            return WALLY_EINVAL;
-        *issuance_size += c_n + sizeof(input->blinding_nonce) + sizeof(input->entropy);
+        /* A NULL commitment is serialized as a single zero byte */
+        *issuance_size = (input->issuance_amount_len ? input->issuance_amount_len : 1) +
+                         (input->inflation_keys_len ? input->inflation_keys_len : 1) +
+                         sizeof(input->blinding_nonce) + sizeof(input->entropy);
         if (issuance_rp_size) {
             *issuance_rp_size = input->issuance_amount_rangeproof_len +
                 input->inflation_keys_rangeproof_len;

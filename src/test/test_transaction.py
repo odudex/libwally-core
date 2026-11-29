@@ -989,26 +989,32 @@ class TransactionTests(unittest.TestCase):
                   ('01' + 'aa' * 9,  False))
         assets = (('0a' + 'aa' * 32, True),  ('0b' + 'aa' * 32, True),
                   ('01' + 'aa' * 32, True),  (None,             True),
-                  ('0a' + 'aa' * 8,  False), ('0a',             False))
+                  ('0a' + 'aa' * 8,  False), ('0a',             False),
+                  ('08' + 'aa' * 32, False), ('00' + 'aa' * 32, False))
         nonces = (('02' + 'aa' * 32, True),  ('03' + 'aa' * 32, True),
                   ('01' + 'aa' * 32, True),  (None,             True),
-                  ('02' + 'aa' * 8,  False), ('02',             False))
+                  ('02' + 'aa' * 8,  False), ('02',             False),
+                  ('0a' + 'aa' * 32, False), ('00' + 'aa' * 32, False))
 
         script, script_len = make_cbuffer('51')
         txhash, txhash_len = make_cbuffer('00' * 32)
         out_p, in_p = pointer(wally_tx_output()), pointer(wally_tx_input())
         self.assertEqual(WALLY_OK, wally_tx_elements_output_init_alloc(
             script, script_len, None, 0, None, 0, None, 0, None, 0, None, 0, out_p))
+        # Pass a blinding nonce so the input is an issuance, i.e. its
+        # issuance amount and inflation keys commitments are serialized
         self.assertEqual(WALLY_OK, wally_tx_elements_input_init_alloc(
             txhash, txhash_len, 0, 0xffffffff, script, script_len, None,
-            None, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None, in_p))
+            txhash, txhash_len, None, 0, None, 0, None, 0, None, 0, None, 0, None, in_p))
         txout, txin = out_p.contents, in_p.contents
+        USE_ELEMENTS = 0x2 # WALLY_TX_FLAG_USE_ELEMENTS
+        ALLOW_PARTIAL = 0x4 # WALLY_TX_FLAG_ALLOW_PARTIAL
+        flags = USE_ELEMENTS | ALLOW_PARTIAL
+        raw_tx = pointer(wally_tx())
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, raw_tx))
 
-        def check_tx_serializes(txin=None, txout=None):
+        def check_tx_serializes(ct, num_ct, txin=None, txout=None):
             """Check that a tx holding the given input and/or output serializes"""
-            USE_ELEMENTS = 0x2 # WALLY_TX_FLAG_USE_ELEMENTS
-            ALLOW_PARTIAL = 0x4 # WALLY_TX_FLAG_ALLOW_PARTIAL
-            flags = USE_ELEMENTS | ALLOW_PARTIAL
             tx = pointer(wally_tx())
             self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, tx))
             if txin is not None:
@@ -1022,6 +1028,9 @@ class TransactionTests(unittest.TestCase):
             out, out_len = make_cbuffer('00' * length)
             self.assertEqual((WALLY_OK, length),
                              wally_tx_to_bytes(tx, flags, out, out_len))
+            if ct:
+                # Each commitment that was set must have been serialized
+                self.assertEqual(num_ct, out.count(ct))
             # The tx has no witness data, so its weight is 4x its length
             self.assertEqual((WALLY_OK, length * 4), wally_tx_get_weight(tx))
             self.assertEqual(WALLY_OK, wally_tx_free(tx))
@@ -1034,10 +1043,20 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(expected, wally_tx_input_set_inflation_keys(txin, ct, ct_len))
             self.assertEqual(expected, wally_tx_elements_output_commitment_set(
                 txout, None, 0, ct, ct_len, None, 0, None, 0, None, 0))
-            self.assertEqual(expected, wally_tx_elements_input_issuance_set(
-                txin, None, 0, None, 0, ct, ct_len, None, 0, None, 0, None, 0))
+            self.assertEqual(expected, wally_tx_add_elements_raw_output(
+                raw_tx, script, script_len, None, 0, ct, ct_len, None, 0, None, 0, None, 0, 0))
+            # Issuance amount only, inflation keys only, then both
+            for amount, keys in ((ct, None), (None, ct), (ct, ct)):
+                amount_len, keys_len = ct_len if amount else 0, ct_len if keys else 0
+                self.assertEqual(expected, wally_tx_elements_input_issuance_set(
+                    txin, None, 0, None, 0, amount, amount_len, keys, keys_len,
+                    None, 0, None, 0))
+                self.assertEqual(expected, wally_tx_add_elements_raw_input(
+                    raw_tx, txhash, txhash_len, 0, 0xffffffff, None, 0, None,
+                    None, 0, None, 0, amount, amount_len, keys, keys_len,
+                    None, 0, None, 0, None, 0))
             if valid:
-                check_tx_serializes(txin=txin, txout=txout)
+                check_tx_serializes(ct, 3, txin=txin, txout=txout)
 
         for hex_in, valid in assets:
             ct, ct_len = make_cbuffer(hex_in)
@@ -1045,8 +1064,10 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(expected, wally_tx_output_set_asset(txout, ct, ct_len))
             self.assertEqual(expected, wally_tx_elements_output_commitment_set(
                 txout, ct, ct_len, None, 0, None, 0, None, 0, None, 0))
+            self.assertEqual(expected, wally_tx_add_elements_raw_output(
+                raw_tx, script, script_len, ct, ct_len, None, 0, None, 0, None, 0, None, 0, 0))
             if valid:
-                check_tx_serializes(txout=txout)
+                check_tx_serializes(ct, 1, txout=txout)
 
         for hex_in, valid in nonces:
             ct, ct_len = make_cbuffer(hex_in)
@@ -1054,8 +1075,69 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(expected, wally_tx_output_set_nonce(txout, ct, ct_len))
             self.assertEqual(expected, wally_tx_elements_output_commitment_set(
                 txout, None, 0, None, 0, ct, ct_len, None, 0, None, 0))
+            self.assertEqual(expected, wally_tx_add_elements_raw_output(
+                raw_tx, script, script_len, None, 0, None, 0, ct, ct_len, None, 0, None, 0, 0))
             if valid:
-                check_tx_serializes(txout=txout)
+                check_tx_serializes(ct, 1, txout=txout)
+
+        # Callers can modify tx structs directly, so adding and serializing
+        # must reject commitments with a length that doesn't match their
+        # prefix, or with a mismatched pointer/length pair
+        self.assertEqual(WALLY_OK, wally_tx_free(raw_tx))
+        self.assertEqual(WALLY_OK, wally_tx_init_alloc(TX_MAX_VERSION, 0, 0, 0, raw_tx))
+        self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_input(
+            raw_tx, txhash, txhash_len, 0x80000000, 0xffffffff, None, 0, None,
+            txhash, txhash_len, None, 0, *make_cbuffer(values[0][0]),
+            *make_cbuffer(values[0][0]), None, 0, None, 0, None, 0))
+        self.assertEqual(WALLY_OK, wally_tx_add_elements_raw_output(
+            raw_tx, script, script_len, *make_cbuffer(assets[0][0]),
+            *make_cbuffer(values[0][0]), *make_cbuffer(nonces[0][0]), None, 0, None, 0, 0))
+        tx_in, tx_out = raw_tx.contents.inputs[0], raw_tx.contents.outputs[0]
+        ret, length = wally_tx_get_length(raw_tx, flags)
+        self.assertEqual(WALLY_OK, ret)
+        out_buf, out_buf_len = make_cbuffer('00' * length)
+        for obj, field, add_fn, bad_prefix in (
+            (tx_in,  'issuance_amount', wally_tx_add_input,  0x01),
+            (tx_in,  'inflation_keys',  wally_tx_add_input,  0x01),
+            (tx_out, 'asset',           wally_tx_add_output, 0x00),
+            (tx_out, 'value',           wally_tx_add_output, 0x01),
+            (tx_out, 'nonce',           wally_tx_add_output, 0x00),
+        ):
+            good_ptr = getattr(obj, field)
+            good_len = getattr(obj, field + '_len')
+            prefix = cast(good_ptr, POINTER(c_ubyte))
+            good_prefix = prefix[0]
+
+            # A 33 byte commitment marked as explicit (9 bytes) or null (1 byte)
+            prefix[0] = bad_prefix
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(raw_tx, flags))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(raw_tx))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_to_bytes(raw_tx, flags, out_buf, out_buf_len))
+            self.assertEqual(WALLY_EINVAL, add_fn(raw_tx, obj))
+            prefix[0] = good_prefix
+
+            # NULL pointer with non-zero length (len == 1 matches NULL commitment len)
+            setattr(obj, field, None)
+            setattr(obj, field + '_len', 1)
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(raw_tx, flags))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(raw_tx))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_to_bytes(raw_tx, flags, out_buf, out_buf_len))
+            self.assertEqual(WALLY_EINVAL, add_fn(raw_tx, obj))
+
+            # Non-NULL pointer with zero length
+            setattr(obj, field, good_ptr)
+            setattr(obj, field + '_len', 0)
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_length(raw_tx, flags))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_get_weight(raw_tx))
+            self.assertEqual((WALLY_EINVAL, 0), wally_tx_to_bytes(raw_tx, flags, out_buf, out_buf_len))
+            self.assertEqual(WALLY_EINVAL, add_fn(raw_tx, obj))
+
+            setattr(obj, field, good_ptr)
+            setattr(obj, field + '_len', good_len)
+            self.assertEqual((WALLY_OK, length), wally_tx_get_length(raw_tx, flags))
+        self.assertEqual(WALLY_OK, wally_tx_free(raw_tx))
+        self.assertEqual(WALLY_OK, wally_tx_output_free(out_p))
+        self.assertEqual(WALLY_OK, wally_tx_input_free(in_p))
 
     def test_elements_input_clone_malloc_fail(self):
         """Test that allocation failures when cloning inputs return WALLY_ENOMEM"""
